@@ -236,7 +236,20 @@ func newTokenSource(cfg serveConfig, store *auth.FileStore, logger *slog.Logger)
 	})
 }
 
-func newHandler(cfg serveConfig, tokens *auth.Source, verifier proxy.Verifier, logger *slog.Logger) (http.Handler, error) {
+func newHandler(cfg serveConfig, tokens *auth.Source, logger *slog.Logger) (http.Handler, error) {
+	var verifier proxy.Verifier
+	if cfg.skipAssertion {
+		logger.Warn("gated's assertion is not checked: anyone who reaches the proxy can use the subscription")
+	} else {
+		verifier = assertion.New(assertion.Config{
+			Issuer:          cfg.issuer,
+			JWKSURL:         cfg.jwksURL,
+			Audience:        cfg.audience,
+			AllowedSubjects: cfg.allowedSubjects,
+			Logger:          logger,
+		})
+	}
+
 	return proxy.New(proxy.Config{
 		Upstream:             cfg.upstream,
 		Routes:               cfg.routes,
@@ -262,20 +275,7 @@ func serve(ctx context.Context, cfg serveConfig, logger *slog.Logger) error {
 	}
 	go tokens.Run(ctx, time.Minute)
 
-	var verifier proxy.Verifier
-	if cfg.skipAssertion {
-		logger.Warn("gated's assertion is not checked: anyone who reaches the proxy can use the subscription")
-	} else {
-		verifier = assertion.New(assertion.Config{
-			Issuer:          cfg.issuer,
-			JWKSURL:         cfg.jwksURL,
-			Audience:        cfg.audience,
-			AllowedSubjects: cfg.allowedSubjects,
-			Logger:          logger,
-		})
-	}
-
-	handler, err := newHandler(cfg, tokens, verifier, logger)
+	handler, err := newHandler(cfg, tokens, logger)
 	if err != nil {
 		return err
 	}

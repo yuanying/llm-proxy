@@ -1,5 +1,5 @@
 // Package proxy is the pass-through to the upstream Responses API (ADR 0001):
-// it checks gated's assertion, lets the listed routes through, puts the real
+// it authenticates the caller, lets the listed routes through, puts the real
 // access token on the request and streams the answer back as it arrives.
 // In OpenAI mode it reads Responses API request bodies to take out what
 // the subscription refuses (ADR 0006).
@@ -35,9 +35,9 @@ type TokenSource interface {
 	Token(ctx context.Context) (string, error)
 }
 
-// Verifier checks gated's assertion and returns the subject.
+// Verifier authenticates the caller and returns the subject.
 type Verifier interface {
-	Verify(ctx context.Context, assertion string) (string, *assertion.Refusal)
+	VerifyRequest(*http.Request) (string, *assertion.Refusal)
 }
 
 // Route is one method and path that passes. The path is matched exactly.
@@ -77,8 +77,7 @@ type Config struct {
 	Upstream *url.URL
 	Routes   []Route
 	Tokens   TokenSource
-	// Verifier checks gated's assertion. Nil lets every request through
-	// unchecked; that is only for an explicit opt-out (ADR 0004).
+	// A nil Verifier disables caller authentication (ADR 0004).
 	Verifier Verifier
 	Logger   *slog.Logger
 	// HeaderTimeout is how long the upstream may take to send the response
@@ -205,10 +204,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 	}()
 
-	// The assertion is checked before the route, so that nobody who cannot
-	// pass learns which paths exist.
 	if h.cfg.Verifier != nil {
-		s, refusal := h.cfg.Verifier.Verify(r.Context(), r.Header.Get(assertion.Header))
+		s, refusal := h.cfg.Verifier.VerifyRequest(r)
 		if refusal != nil {
 			h.cfg.Logger.Warn("refused a request", "path", r.URL.Path, "reason", refusal.Reason)
 			http.Error(rec, http.StatusText(refusal.Status), refusal.Status)

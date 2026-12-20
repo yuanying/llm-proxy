@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,7 +95,7 @@ func TestXAIServeSendsTheResponsesBodyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := newHandler(cfg, newTokenSource(cfg, store, nil), nil, nil)
+	handler, err := newHandler(cfg, newTokenSource(cfg, store, nil), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestXAIServeDoesNotUseAnOpenAICredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := newHandler(cfg, newTokenSource(cfg, store, nil), nil, nil)
+	handler, err := newHandler(cfg, newTokenSource(cfg, store, nil), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

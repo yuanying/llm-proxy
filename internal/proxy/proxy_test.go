@@ -38,8 +38,8 @@ func (f fakeTokens) Token(context.Context) (string, error) { return f.token, f.e
 
 type fakeVerifier struct{}
 
-func (fakeVerifier) Verify(_ context.Context, a string) (string, *assertion.Refusal) {
-	switch a {
+func (fakeVerifier) VerifyRequest(r *http.Request) (string, *assertion.Refusal) {
+	switch r.Header.Get(assertion.Header) {
 	case goodAssertion:
 		return subject, nil
 	case otherSubject:

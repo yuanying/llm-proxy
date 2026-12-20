@@ -91,6 +91,11 @@ func New(cfg Config) *Verifier {
 	return &Verifier{cfg: cfg}
 }
 
+// VerifyRequest checks the Gated-Assertion header of a request.
+func (v *Verifier) VerifyRequest(r *http.Request) (string, *Refusal) {
+	return v.Verify(r.Context(), r.Header.Get(Header))
+}
+
 // Verify checks an assertion in the order gated documents and returns its
 // subject. Steps 1 to 7 establish that gated authenticated the subject for
 // this host; step 8 is whether this host lets the subject in.
