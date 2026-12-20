@@ -4,7 +4,7 @@ A pass-through proxy that serves one ChatGPT or xAI subscription to trusted call
 
 Each proxy process holds and refreshes the token for one provider. The proxy replaces the caller's `Authorization` with the access token and forwards the request. ChatGPT is the default and keeps its existing request adjustment (see below). In xAI mode, the proxy forwards request bodies byte for byte. Response bodies are streamed through in both modes.
 
-The proxy is meant to sit behind [gated](https://github.com/yuanying/gated), which authenticates callers (for example by their Kubernetes ServiceAccount token) and tells the proxy who they are with a signed `Gated-Assertion` header. The proxy checks that assertion on every request, so requests that reach it without going through gated are refused.
+Choose one way to authenticate callers. Behind [gated](https://github.com/yuanying/gated), the proxy checks the signed `Gated-Assertion` header and the list of allowed subjects. Without gated, give each caller a separate Bearer token. The proxy checks the token against local files on every request.
 
 Design decisions are in [`docs/adr/`](docs/adr/).
 
@@ -17,7 +17,7 @@ Design decisions are in [`docs/adr/`](docs/adr/).
 | `POST /v1/responses` body (OpenAI mode) | Read in full (up to 64 MiB; larger gets 413) and sent with the parts the subscription refuses taken out: the `configuration_update` input items and the top-level `prompt_cache_retention`, `prompt_cache_options`, `max_output_tokens` and `temperature`. When a `configuration_update` carried `reasoning.effort`, the last one's effort becomes the request's `reasoning.effort`. Everything else is kept, and a body with nothing to take out is sent byte for byte. A body that is not one JSON object, or that has a `Content-Encoding`, is sent as it is |
 | Other request bodies, including all requests in xAI mode | Streamed through unread |
 | Response | Passed back as it is, status, headers and body, compressed or not. Every write is flushed at once |
-| Refusals | 401 without a valid assertion, 403 for a subject not allowed, 503 when there is no usable token, 502 when the upstream does not answer |
+| Refusals | 401 without a valid assertion or caller token for the selected mode, 403 for a gated subject not allowed, 503 when there is no usable subscription token, 502 when the upstream does not answer |
 | `GET /healthz` | 200, without an assertion or a token |
 
 ## Commands
@@ -37,16 +37,21 @@ Every flag can also be set with an environment variable: `LLM_PROXY_` followed b
 | `--routes` | `POST /v1/responses,GET /v1/models` | Comma-separated `METHOD /v1/path` entries that pass |
 | `--upstream-header-timeout` | `10m` | How long the upstream may take to send the response headers. The body has no limit |
 | `--refresh-before` | `10m` | How long before expiry the access token is refreshed |
-| `--gated-issuer` | (required) | gated's central authentication host, as an `https://` origin |
+| `--caller-tokens-dir` | (required without gated) | Dedicated directory of caller tokens, one file per caller. The file name identifies the caller |
+| `--gated-issuer` | (required with gated) | gated's central authentication host, as an `https://` origin |
 | `--gated-jwks-url` | `<gated-issuer>/__gated/jwks.json` | Where gated publishes its keys |
-| `--gated-audience` | (required) | The proxy's public host name, as gated writes it in the assertion's `aud` |
-| `--allowed-subjects` | (required) | Comma-separated subjects let through, such as `system:serviceaccount:<namespace>:<name>` |
-| `--insecure-skip-assertion` | `false` | Do not check the assertion. Anyone who reaches the proxy can then use the subscription. Cannot be combined with the `--gated-*` flags |
+| `--gated-audience` | (required with gated) | The proxy's public host name, as gated writes it in the assertion's `aud` |
+| `--allowed-subjects` | (required with gated) | Comma-separated subjects let through, such as `system:serviceaccount:<namespace>:<name>` |
+| `--insecure-skip-assertion` | `false` | Disable caller authentication. Anyone who reaches the proxy can then use the subscription |
 | `--oauth-issuer` | `https://auth.openai.com` or `https://auth.x.ai` | Origin of the selected provider's OAuth token endpoint |
+
+`serve` refuses to start if you combine `--caller-tokens-dir`, gated settings (`--gated-*` and `--allowed-subjects`), or `--insecure-skip-assertion`. It also refuses to start if you specify none of them.
+
+For local authentication, put a different random Bearer token in each file. Store only the token, without the `Bearer` prefix. The proxy trims surrounding whitespace and skips directories and names starting with `.`. It accepts relative symlinks within the directory. Send one `Authorization: Bearer <token>` header. If the proxy cannot read the directory or a caller file, or the token does not match exactly one caller, it returns 401. Replace or remove a file to rotate or revoke a token without restarting the proxy.
 
 Without a token file for the selected provider, the proxy starts but answers 503 until a matching login writes one. The token is refreshed before requests and by a check every minute. A login written while the proxy runs is picked up without a restart.
 
-Logs are JSON lines on standard error. Each request logs its method, path (without the query), status, duration and the subject from the assertion. A request the proxy took something out of logs one more line with its path, subject, and the names of what was changed: `dropped_fields`, `dropped_input_items` and `moved_fields`. Tokens, assertions, headers, bodies and the values of what was taken out are never logged.
+Logs are JSON lines on standard error. Each request logs its method, path (without the query), status, duration and the subject from the assertion or the local caller's file name. A request the proxy took something out of logs one more line with its path, subject, and the names of what was changed: `dropped_fields`, `dropped_input_items` and `moved_fields`. Tokens, assertions, headers, bodies and the values of what was taken out are never logged.
 
 ### `login`
 
@@ -79,7 +84,9 @@ The default routes include `GET /v1/models` because the xAI API exposes it. Subs
 
 - One replica, with the `Recreate` strategy: two processes refreshing the same token cut each other off.
 - The data directory on a persistent volume, writable by uid 65532 (the image runs as distroless's `nonroot`).
-- An Ingress served by gated, with the callers' subjects in both gated's `NetworkRoleBinding` and `--allowed-subjects`. `--gated-audience` is the Ingress's host name.
+- With gated, use an Ingress served by gated. List the callers in both gated's `NetworkRoleBinding` and `--allowed-subjects`. Set `--gated-audience` to the Ingress host name.
+- Without gated, use an internal Service and restrict access to caller Pods with a NetworkPolicy. Protect the path to the proxy from eavesdropping. The proxy listens over plain HTTP.
+  - Mount the caller Secret read-only at `--caller-tokens-dir`, separate from `--data-dir`. Mount the whole directory, not a `subPath`, so [Secret updates reach the proxy](https://kubernetes.io/docs/concepts/configuration/secret/#using-secrets-as-files-from-a-pod). Give each caller only its own token.
 - To log in: `kubectl exec -it <pod> -- /llm-proxy login --data-dir <the data directory>` (or set `LLM_PROXY_DATA_DIR` on the container and leave the flag out).
 - To serve xAI alongside ChatGPT, use a separate deployment and persistent data directory. Set `--provider xai` on `serve` and add `--provider xai` to the login command in that Pod, or set `LLM_PROXY_PROVIDER=xai` for both.
 - Probes on `GET /healthz`.
