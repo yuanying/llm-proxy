@@ -91,9 +91,14 @@ func TestAFlagWinsOverTheEnvironment(t *testing.T) {
 }
 
 func TestServeRefusesToStartWithoutWhatItNeeds(t *testing.T) {
+	callers := t.TempDir()
 	cases := map[string][]string{
 		"no data directory":             {"--gated-issuer", "https://auth.example.com", "--gated-audience", "a.example.com", "--allowed-subjects", "s"},
-		"no assertion settings":         {"--data-dir", "/data"},
+		"no caller authentication":      {"--data-dir", "/data"},
+		"caller tokens and gated":       append(gatedArgs(), "--caller-tokens-dir", callers),
+		"caller tokens and skipping":    {"--data-dir", "/data", "--caller-tokens-dir", callers, "--insecure-skip-assertion"},
+		"missing caller directory":      {"--data-dir", "/data", "--caller-tokens-dir", callers + "/missing"},
+		"caller tokens in data dir":     {"--data-dir", callers, "--caller-tokens-dir", callers + "/."},
 		"no audience":                   {"--data-dir", "/data", "--gated-issuer", "https://auth.example.com", "--allowed-subjects", "s"},
 		"no subjects":                   {"--data-dir", "/data", "--gated-issuer", "https://auth.example.com", "--gated-audience", "a.example.com"},
 		"skipping and checking":         append(gatedArgs(), "--insecure-skip-assertion"),

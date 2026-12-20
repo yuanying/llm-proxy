@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -141,6 +142,7 @@ type serveConfig struct {
 	jwksURL         string
 	audience        string
 	allowedSubjects []string
+	callerTokensDir proxy.CallerTokensDir
 	skipAssertion   bool
 }
 
@@ -162,7 +164,8 @@ func parseServe(args []string, getenv func(string) string) (serveConfig, error) 
 	jwksURL := fs.String("gated-jwks-url", "", "where gated publishes its keys (default <gated-issuer>/__gated/jwks.json)")
 	audience := fs.String("gated-audience", "", "this proxy's public host name, as gated puts it in the assertion's aud")
 	subjects := fs.String("allowed-subjects", "", "comma-separated subjects allowed through, e.g. system:serviceaccount:<namespace>:<name>")
-	skip := fs.Bool("insecure-skip-assertion", false, "do not check gated's assertion; anyone who reaches the proxy can use it")
+	callerTokensDir := fs.String("caller-tokens-dir", "", "directory of Bearer token files named after callers, instead of gated")
+	skip := fs.Bool("insecure-skip-assertion", false, "do not authenticate callers; anyone who reaches the proxy can use it")
 	if err := parseFlags(fs, args, getenv); err != nil {
 		return serveConfig{}, err
 	}
@@ -181,6 +184,7 @@ func parseServe(args []string, getenv func(string) string) (serveConfig, error) 
 		jwksURL:         *jwksURL,
 		audience:        strings.ToLower(*audience),
 		allowedSubjects: splitList(*subjects),
+		callerTokensDir: proxy.CallerTokensDir(*callerTokensDir),
 		skipAssertion:   *skip,
 	}
 	if cfg.dataDir == "" {
@@ -201,14 +205,24 @@ func parseServe(args []string, getenv func(string) string) (serveConfig, error) 
 		return serveConfig{}, fmt.Errorf("--routes: %w", err)
 	}
 
-	checking := cfg.issuer != "" || cfg.audience != "" || len(cfg.allowedSubjects) > 0 || *jwksURL != ""
+	gated := *issuer != "" || *audience != "" || *subjects != "" || *jwksURL != ""
 	switch {
-	case cfg.skipAssertion && checking:
+	case cfg.callerTokensDir != "" && (gated || cfg.skipAssertion):
+		return serveConfig{}, errors.New("--caller-tokens-dir cannot be combined with gated settings or --insecure-skip-assertion")
+	case cfg.skipAssertion && gated:
 		return serveConfig{}, errors.New("--insecure-skip-assertion cannot be combined with the gated settings")
+	case cfg.callerTokensDir != "":
+		if filepath.Clean(*callerTokensDir) == filepath.Clean(cfg.dataDir) {
+			return serveConfig{}, errors.New("--caller-tokens-dir must be separate from --data-dir")
+		}
+		if _, err := os.ReadDir(*callerTokensDir); err != nil {
+			return serveConfig{}, fmt.Errorf("--caller-tokens-dir: %w", err)
+		}
+		return cfg, nil
 	case cfg.skipAssertion:
 		return cfg, nil
 	case cfg.issuer == "":
-		return serveConfig{}, errors.New("--gated-issuer is required to check gated's assertion (or pass --insecure-skip-assertion to run unchecked)")
+		return serveConfig{}, errors.New("set --gated-issuer for gated or --caller-tokens-dir for Bearer tokens")
 	case cfg.audience == "":
 		return serveConfig{}, errors.New("--gated-audience is required")
 	case len(cfg.allowedSubjects) == 0:
@@ -236,7 +250,23 @@ func newTokenSource(cfg serveConfig, store *auth.FileStore, logger *slog.Logger)
 	})
 }
 
-func newHandler(cfg serveConfig, tokens *auth.Source, verifier proxy.Verifier, logger *slog.Logger) (http.Handler, error) {
+func newHandler(cfg serveConfig, tokens *auth.Source, logger *slog.Logger) (http.Handler, error) {
+	var verifier proxy.Verifier
+	switch {
+	case cfg.callerTokensDir != "":
+		verifier = cfg.callerTokensDir
+	case cfg.skipAssertion:
+		logger.Warn("callers are not authenticated: anyone who reaches the proxy can use the subscription")
+	default:
+		verifier = assertion.New(assertion.Config{
+			Issuer:          cfg.issuer,
+			JWKSURL:         cfg.jwksURL,
+			Audience:        cfg.audience,
+			AllowedSubjects: cfg.allowedSubjects,
+			Logger:          logger,
+		})
+	}
+
 	return proxy.New(proxy.Config{
 		Upstream:             cfg.upstream,
 		Routes:               cfg.routes,
@@ -262,20 +292,7 @@ func serve(ctx context.Context, cfg serveConfig, logger *slog.Logger) error {
 	}
 	go tokens.Run(ctx, time.Minute)
 
-	var verifier proxy.Verifier
-	if cfg.skipAssertion {
-		logger.Warn("gated's assertion is not checked: anyone who reaches the proxy can use the subscription")
-	} else {
-		verifier = assertion.New(assertion.Config{
-			Issuer:          cfg.issuer,
-			JWKSURL:         cfg.jwksURL,
-			Audience:        cfg.audience,
-			AllowedSubjects: cfg.allowedSubjects,
-			Logger:          logger,
-		})
-	}
-
-	handler, err := newHandler(cfg, tokens, verifier, logger)
+	handler, err := newHandler(cfg, tokens, logger)
 	if err != nil {
 		return err
 	}
