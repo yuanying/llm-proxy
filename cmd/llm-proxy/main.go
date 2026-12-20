@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -210,7 +211,15 @@ func parseServe(args []string, getenv func(string) string) (serveConfig, error) 
 		return serveConfig{}, errors.New("--caller-tokens-dir cannot be combined with gated settings or --insecure-skip-assertion")
 	case cfg.skipAssertion && gated:
 		return serveConfig{}, errors.New("--insecure-skip-assertion cannot be combined with the gated settings")
-	case cfg.skipAssertion || cfg.callerTokensDir != "":
+	case cfg.callerTokensDir != "":
+		if filepath.Clean(*callerTokensDir) == filepath.Clean(cfg.dataDir) {
+			return serveConfig{}, errors.New("--caller-tokens-dir must be separate from --data-dir")
+		}
+		if _, err := os.ReadDir(*callerTokensDir); err != nil {
+			return serveConfig{}, fmt.Errorf("--caller-tokens-dir: %w", err)
+		}
+		return cfg, nil
+	case cfg.skipAssertion:
 		return cfg, nil
 	case cfg.issuer == "":
 		return serveConfig{}, errors.New("set --gated-issuer for gated or --caller-tokens-dir for Bearer tokens")

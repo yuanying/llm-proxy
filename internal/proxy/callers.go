@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -31,15 +32,17 @@ func (dir CallerTokensDir) VerifyRequest(r *http.Request) (string, *assertion.Re
 	}
 	presented := sha256.Sum256([]byte(match[1]))
 
-	unreadable := &assertion.Refusal{Status: http.StatusUnauthorized, Reason: "cannot read caller tokens"}
+	unreadable := func(err error) *assertion.Refusal {
+		return &assertion.Refusal{Status: http.StatusUnauthorized, Reason: "cannot read caller tokens: " + err.Error()}
+	}
 	root, err := os.OpenRoot(string(dir))
 	if err != nil {
-		return "", unreadable
+		return "", unreadable(err)
 	}
 	defer func() { _ = root.Close() }()
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
-		return "", unreadable
+		return "", unreadable(err)
 	}
 	var subject string
 	var matches int
@@ -49,12 +52,15 @@ func (dir CallerTokensDir) VerifyRequest(r *http.Request) (string, *assertion.Re
 			continue
 		}
 		info, err := root.Stat(name)
-		if err != nil || !info.Mode().IsRegular() {
-			return "", unreadable
+		if err != nil {
+			return "", unreadable(err)
+		}
+		if !info.Mode().IsRegular() {
+			return "", unreadable(fmt.Errorf("%s is not a regular file", name))
 		}
 		data, err := root.ReadFile(name)
 		if err != nil {
-			return "", unreadable
+			return "", unreadable(err)
 		}
 		stored := sha256.Sum256(bytes.TrimSpace(data))
 		if subtle.ConstantTimeCompare(presented[:], stored[:]) == 1 {

@@ -204,6 +204,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 	}()
 
+	// Authenticate before routing so unauthenticated callers cannot discover which paths exist.
 	if h.cfg.Verifier != nil {
 		s, refusal := h.cfg.Verifier.VerifyRequest(r)
 		if refusal != nil {

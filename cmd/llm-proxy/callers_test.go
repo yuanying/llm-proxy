@@ -92,14 +92,55 @@ func TestOnlyOneValidBearerCredentialIsAccepted(t *testing.T) {
 	}
 }
 
-func TestReplacingTheMountedSecretRevokesTheOldTokenWithoutRestart(t *testing.T) {
+func TestATokenSharedByTwoCallersIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	for _, version := range []string{"old", "new"} {
-		if err := os.WriteFile(filepath.Join(dir, "."+version), []byte("test-"+version), 0600); err != nil {
+	for _, name := range []string{"alpha", "beta"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("test-shared"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(".old", filepath.Join(dir, "alpha")); err != nil {
+	handler, _ := callerProxy(t, dir)
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer test-shared")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", resp.Code)
+	}
+}
+
+func TestMissingCallerFileIsDiagnosedOnlyInLogs(t *testing.T) {
+	dir := t.TempDir()
+	handler, logs := callerProxy(t, dir)
+	if err := os.Symlink("missing", filepath.Join(dir, "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer test-private")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusUnauthorized || strings.Contains(resp.Body.String(), "alpha") {
+		t.Error("caller should receive a generic 401")
+	}
+	if !strings.Contains(logs.String(), "alpha") || !strings.Contains(logs.String(), "no such file") || strings.Contains(logs.String(), "test-private") {
+		t.Error("expected the missing file name and cause in the log, without the credential")
+	}
+}
+
+func TestReplacingTheMountedSecretRevokesTheOldTokenWithoutRestart(t *testing.T) {
+	dir := t.TempDir()
+	for version, token := range map[string]string{"..2026_12_20_01": "test-old", "..2026_12_20_02": "test-new"} {
+		if err := os.Mkdir(filepath.Join(dir, version), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, version, "alpha"), []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("..2026_12_20_01", filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..data/alpha", filepath.Join(dir, "alpha")); err != nil {
 		t.Fatal(err)
 	}
 	handler, _ := callerProxy(t, dir)
@@ -113,10 +154,10 @@ func TestReplacingTheMountedSecretRevokesTheOldTokenWithoutRestart(t *testing.T)
 	if status("test-old") != http.StatusNoContent {
 		t.Fatal("initial token was refused")
 	}
-	if err := os.Symlink(".new", filepath.Join(dir, ".next")); err != nil {
+	if err := os.Symlink("..2026_12_20_02", filepath.Join(dir, "..next")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(filepath.Join(dir, ".next"), filepath.Join(dir, "alpha")); err != nil {
+	if err := os.Rename(filepath.Join(dir, "..next"), filepath.Join(dir, "..data")); err != nil {
 		t.Fatal(err)
 	}
 	if status("test-old") != http.StatusUnauthorized || status("test-new") != http.StatusNoContent {

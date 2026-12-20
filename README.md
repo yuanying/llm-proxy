@@ -47,7 +47,11 @@ Every flag can also be set with an environment variable: `LLM_PROXY_` followed b
 
 `serve` refuses to start if you combine `--caller-tokens-dir`, gated settings (`--gated-*` and `--allowed-subjects`), or `--insecure-skip-assertion`. It also refuses to start if you specify none of them.
 
-For local authentication, put a different random Bearer token in each file. Store only the token, without the `Bearer` prefix. The proxy trims surrounding whitespace and skips directories and names starting with `.`. It accepts relative symlinks within the directory. Send one `Authorization: Bearer <token>` header. If the proxy cannot read the directory or a caller file, or the token does not match exactly one caller, it returns 401. Replace or remove a file to rotate or revoke a token without restarting the proxy.
+For local authentication, use a dedicated directory. `serve` refuses to start if it cannot list `--caller-tokens-dir` or if its cleaned path matches `--data-dir`.
+
+Put a different random token in each file, without the `Bearer` prefix. Encode random bytes as base64, base64url, or hex. Tokens must follow [RFC 6750's `b64token` syntax](https://www.rfc-editor.org/rfc/rfc6750#section-2.1). Use ASCII letters, digits, `-`, `.`, `_`, `~`, `+`, or `/`. Only trailing `=` padding is allowed. The proxy trims surrounding whitespace and skips directories and names starting with `.`. It accepts relative symlinks within the directory.
+
+Send one `Authorization: Bearer <token>` header. If the proxy cannot read the directory or a caller file, or the token does not match exactly one caller, it returns 401. Check the proxy logs for the cause of a read failure. Replace or remove a file to rotate or revoke a token without restarting the proxy.
 
 Without a token file for the selected provider, the proxy starts but answers 503 until a matching login writes one. The token is refreshed before requests and by a check every minute. A login written while the proxy runs is picked up without a restart.
 
