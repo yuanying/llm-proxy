@@ -17,8 +17,8 @@ COPY internal/ internal/
 # CGO off makes the result static, which is what lets it run on a base image
 # with no libc. The caches are mounts rather than layers so that rebuilding
 # after an edit does not start from an empty module cache.
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

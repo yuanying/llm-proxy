@@ -51,6 +51,17 @@ dist: ## Build the release archives and their checksums into dist/.
 
 ##@ Check
 
+.PHONY: image-check
+image-check: ## Check that each image contains a binary for its target architecture.
+	@out="$$(mktemp -d)"; trap 'rm -rf "$$out"' EXIT; \
+	docker buildx build --platform linux/amd64,linux/arm64 \
+		--build-arg VERSION="$(VERSION)" --output "type=local,dest=$$out" .; \
+	amd64="$$(LC_ALL=C readelf -h "$$out/linux_amd64/llm-proxy" | awk '/Machine:/ {print $$NF}')"; \
+	arm64="$$(LC_ALL=C readelf -h "$$out/linux_arm64/llm-proxy" | awk '/Machine:/ {print $$NF}')"; \
+	echo "linux/amd64: $$amd64"; \
+	echo "linux/arm64: $$arm64"; \
+	[[ "$$amd64" == X86-64 && "$$arm64" == AArch64 ]]
+
 .PHONY: fmt
 fmt: ## Format the source tree.
 	$(GO) fmt ./...

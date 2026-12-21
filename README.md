@@ -101,6 +101,8 @@ The image is `ghcr.io/yuanying/llm-proxy:<version>` for linux/amd64 and linux/ar
 
 `make help` lists the targets. `make test` needs nothing but the Go toolchain; the upstream APIs, the OAuth endpoints and gated are fakes in the tests.
 
+With Docker Buildx and GNU `readelf`, run `make image-check` to check that the binary in each image matches its target architecture. The Dockerfile leaves `TARGETOS` and `TARGETARCH` without defaults because defaults override the values BuildKit supplies for each platform.
+
 ## License
 
 MIT
