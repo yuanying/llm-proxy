@@ -22,7 +22,7 @@ Design decisions are in [`docs/adr/`](docs/adr/).
 
 ## Commands
 
-`llm-proxy serve` runs the proxy. `llm-proxy login` signs in and writes the token file. `llm-proxy version` prints the version.
+`llm-proxy serve` runs the proxy. `llm-proxy login` signs in and writes the token file. For optional Prometheus metrics, run [`llm-proxy usage` and `llm-proxy usage-login`](#chatgpt-usage) separately. `llm-proxy version` prints the version.
 
 Every flag can also be set with an environment variable: `LLM_PROXY_` followed by the flag name in upper case with `-` as `_` (for example `--data-dir` is `LLM_PROXY_DATA_DIR`). A flag on the command line wins.
 
@@ -83,6 +83,38 @@ The login writes `auth.json` in the data directory and prints where. The install
 Run `llm-proxy login --provider xai --data-dir <the xAI data directory>` where the token will be used. Open the URL it prints, enter the displayed user code, and approve the login. No callback or port-forward is needed. The command waits for approval and writes `auth.json`; the running xAI proxy picks it up without a restart.
 
 The default routes include `GET /v1/models` because the xAI API exposes it. Subscription access is decided by xAI; the proxy returns any refusal unchanged. Callers can also specify a model ID directly in `POST /v1/responses`.
+
+### ChatGPT usage
+
+Run `llm-proxy usage` in a separate Pod to monitor the subscription's usage windows. It polls a private ChatGPT endpoint. It does not accept inference requests or change what `serve` forwards. The proxy's login does not grant access to this endpoint.
+
+Do not share environment settings with `serve`. In particular, `LLM_PROXY_DATA_DIR` and `LLM_PROXY_LISTEN` also apply to the exporter.
+
+| Flag | Default | Applies to | Purpose |
+|---|---|---|---|
+| `--data-dir` | Required | `usage`, `usage-login` | Dedicated directory for `usage-auth.json`. Do not mount the proxy's data volume here |
+| `--listen` | `127.0.0.1:9090` | `usage` | HTTP address for `GET /metrics` and `GET /healthz` |
+| `--interval` | `5m` | `usage` | Delay between polls, from `1m` to `24h` |
+
+1. Use the same image as the proxy, with arguments `usage --data-dir /usage --listen :9090`. Use one replica, `Recreate`, and a separate persistent volume at `/usage` writable by uid 65532. Allow outbound HTTPS to `auth.openai.com` and `chatgpt.com`.
+2. Restrict inbound traffic to Prometheus and health probes. The listener uses plain HTTP without authentication. Do not expose it publicly.
+3. Run `kubectl exec -it <usage-pod> -- /llm-proxy usage-login --data-dir /usage`. Open `https://auth.openai.com/codex/device` in your browser, enter the code shown in the terminal and approve within 15 minutes. Use the account whose subscription you want to monitor. No callback or port forwarding is needed.
+4. Scrape `GET /metrics`. The process polls at startup and picks up the new credential at the next poll. If access is revoked, run `usage-login` again. Protect the volume and restrict Pod exec access. The Codex credential also permits inference.
+
+All metrics are gauges in Prometheus text format. The `window` label comes from the duration, not the order in the response. Only subscription-wide windows appear.
+
+| Metric | Labels | Value |
+|---|---|---|
+| `llm_proxy_chatgpt_usage_ratio` | `window`, e.g. `5h` or `7d` | Fraction used, from 0 to 1 |
+| `llm_proxy_chatgpt_reset_timestamp_seconds` | `window` | Unix time of the next reset, if known |
+| `llm_proxy_chatgpt_fetch_success` | None | 1 if the latest poll succeeded, otherwise 0 |
+| `llm_proxy_chatgpt_last_success_timestamp_seconds` | None | Unix time of the last successful poll, or 0 before the first success |
+
+Scrapes never contact ChatGPT. A successful poll replaces all windows. Missing or null windows are not errors. If a window is present but unreadable, the exporter publishes the other readable windows, sets `fetch_success` to 0 and leaves the last success time unchanged.
+
+If a poll fails without any usable data, the exporter keeps the previous reading. Each window disappears at its reset time or three polling intervals after it was read (15 minutes by default), whichever comes first. Missing data does not mean zero usage. `GET /healthz` stays healthy even before login or during an upstream outage. Monitor `llm_proxy_chatgpt_fetch_success` for collection errors.
+
+A 401 triggers one token refresh and retry. If the refresh fails, the next poll can try again. If the new token also gets a 401, further 401s do not trigger another refresh until the exporter can read usage again. On 429, the exporter waits twice the polling interval or the `Retry-After` delay, whichever is longer, up to 24 hours.
 
 ## Running in Kubernetes
 
