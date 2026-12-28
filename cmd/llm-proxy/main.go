@@ -3,6 +3,8 @@
 //
 //	llm-proxy serve    run the proxy
 //	llm-proxy login    sign in and write the token file
+//	llm-proxy usage    export ChatGPT usage for Prometheus
+//	llm-proxy usage-login  sign in for usage collection
 //	llm-proxy version  print the version
 //
 // Every flag can also be set by an environment variable: LLM_PROXY_ followed
@@ -39,9 +41,11 @@ var version = "dev"
 const usage = `usage: llm-proxy <command> [flags]
 
 commands:
-  serve    run the proxy
-  login    sign in and write the token file
-  version  print the version
+  serve        run the proxy
+  login        sign in and write the token file
+  usage        export ChatGPT usage for Prometheus
+  usage-login  sign in for usage collection
+  version      print the version
 
 Run "llm-proxy <command> -h" for the flags of a command.
 `
@@ -64,6 +68,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
+	case "usage", "usage-login":
+		err = runUsage(ctx, args, stdout, logger)
 	case "serve":
 		var cfg serveConfig
 		if cfg, err = parseServe(args[1:], os.Getenv); err == nil {
