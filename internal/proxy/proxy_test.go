@@ -429,11 +429,18 @@ func TestAnUnreachableUpstreamIsABadGateway(t *testing.T) {
 
 func TestTheAccessLogHasTheAgreedFieldsAndNoSecret(t *testing.T) {
 	f := newFixture(t, options{verifier: fakeVerifier{}})
-	f.do(http.MethodPost, "/v1/responses?key=query-secret", strings.NewReader(`{"input":"body-secret"}`), withAssertion(http.Header{
+	// A flushed response can reach a client before the deferred access log runs.
+	handler := f.proxy.Config.Handler
+	accepted := httptest.NewRequest(http.MethodPost, "/v1/responses?key=query-secret", strings.NewReader(`{"input":"body-secret"}`))
+	accepted.Header = withAssertion(http.Header{
 		"Authorization": {"Bearer caller-secret"},
 		"Cookie":        {"cookie-secret"},
-	}))
-	f.do(http.MethodPost, "/v1/responses", strings.NewReader(`{}`), http.Header{assertion.Header: {"forged"}})
+	})
+	handler.ServeHTTP(httptest.NewRecorder(), accepted)
+
+	refused := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`))
+	refused.Header.Set(assertion.Header, "forged")
+	handler.ServeHTTP(httptest.NewRecorder(), refused)
 
 	logs := f.logs.String()
 	for _, secret := range []string{realToken, "caller-secret", "cookie-secret", "query-secret", "body-secret", goodAssertion, "forged"} {
