@@ -8,16 +8,20 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/yuanying/llm-proxy/internal/auth"
 	"github.com/yuanying/llm-proxy/internal/oauth"
 )
 
 type Client struct {
-	issuer   string
-	endpoint string
-	wait     func(context.Context, time.Duration) error
+	issuer       string
+	endpoint     string
+	wait         func(context.Context, time.Duration) error
+	refreshAfter time.Time
 }
 
 func NewClient() *Client {
@@ -26,6 +30,23 @@ func NewClient() *Client {
 		endpoint: "https://chatgpt.com/backend-api/wham/usage",
 		wait:     wait,
 	}
+}
+
+func (c *Client) Refresh(ctx context.Context, previous auth.Credential) (auth.Credential, error) {
+	if strings.TrimSpace(previous.RefreshToken) == "" || previous.ClientID != clientID {
+		return auth.Credential{}, errors.New("invalid usage grant; run `llm-proxy usage-login` again")
+	}
+	if delay := time.Until(c.refreshAfter); delay > 0 {
+		return auth.Credential{}, &refusal{http.StatusTooManyRequests, delay}
+	}
+	cred, err := c.token(ctx, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {previous.RefreshToken},
+	})
+	if e, ok := errors.AsType[*refusal](err); ok && e.status == http.StatusTooManyRequests {
+		c.refreshAfter = time.Now().Add(max(time.Minute, e.retryAfter))
+	}
+	return cred, err
 }
 
 func wait(ctx context.Context, d time.Duration) error {

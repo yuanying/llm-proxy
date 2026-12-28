@@ -84,13 +84,19 @@ func NewSource(cfg SourceConfig) *Source {
 // Token returns an access token to put on a request, refreshing it first when
 // it is close to expiry.
 func (s *Source) Token(ctx context.Context) (string, error) {
+	return s.TokenAfterRejection(ctx, "")
+}
+
+// TokenAfterRejection refreshes a rejected token even before expiry. A
+// concurrent login or refresh may already have replaced it.
+func (s *Source) TokenAfterRejection(ctx context.Context, rejected string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.maintain(ctx)
+	s.maintain(ctx, rejected)
 	if s.cred == nil {
 		return "", ErrNoCredential
 	}
-	if !s.now().Before(s.cred.ExpiresAt) {
+	if !s.now().Before(s.cred.ExpiresAt) || (rejected != "" && s.cred.AccessToken == rejected) {
 		return "", ErrExpired
 	}
 	return s.cred.AccessToken, nil
@@ -101,7 +107,7 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 func (s *Source) Maintain(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.maintain(ctx)
+	s.maintain(ctx, "")
 }
 
 // Run calls Maintain every interval until ctx is done.
@@ -119,7 +125,7 @@ func (s *Source) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (s *Source) maintain(ctx context.Context) {
+func (s *Source) maintain(ctx context.Context, rejected string) {
 	s.reloadIfChanged()
 	if s.cred == nil {
 		return
@@ -128,7 +134,7 @@ func (s *Source) maintain(ctx context.Context) {
 		s.save()
 	}
 	now := s.now()
-	if now.Add(s.refreshBefore).Before(s.cred.ExpiresAt) {
+	if now.Add(s.refreshBefore).Before(s.cred.ExpiresAt) && (rejected == "" || rejected != s.cred.AccessToken) {
 		return
 	}
 	if !s.lastFailure.IsZero() && now.Sub(s.lastFailure) < refreshBackoff {
@@ -157,7 +163,7 @@ func (s *Source) reloadIfChanged() {
 		return
 	}
 	if c.Provider != s.provider {
-		s.log.Error("the token file is for a different provider; run `llm-proxy login` with the same provider as `serve`", "path", s.store.Path())
+		s.log.Error("the token file is for a different provider; run `"+s.store.login+"` for the selected provider", "path", s.store.Path())
 		s.cred, s.version, s.unsaved, s.lastFailure = nil, version, false, time.Time{}
 		return
 	}
@@ -173,7 +179,7 @@ func (s *Source) refresh(ctx context.Context) {
 	next, err := s.refresher.Refresh(ctx, *s.cred)
 	if err != nil {
 		s.lastFailure = s.now()
-		s.log.Error("refreshing the access token failed; if it keeps failing, run `llm-proxy login` again",
+		s.log.Error("refreshing the access token failed; if it keeps failing, run `"+s.store.login+"` again",
 			"error", err, "expires_at", s.cred.ExpiresAt)
 		return
 	}

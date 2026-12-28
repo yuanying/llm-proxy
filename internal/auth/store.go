@@ -20,14 +20,16 @@ const (
 
 // FileStore reads and writes the token file of one data directory.
 type FileStore struct {
-	dir, name string
+	dir, name, login string
 }
 
 // NewFileStore returns the store of the data directory dir.
-func NewFileStore(dir string) *FileStore { return &FileStore{dir: dir, name: "auth.json"} }
+func NewFileStore(dir string) *FileStore {
+	return &FileStore{dir: dir, name: "auth.json", login: "llm-proxy login"}
+}
 
 func NewUsageFileStore(dir string) *FileStore {
-	return &FileStore{dir: dir, name: "usage-auth.json"}
+	return &FileStore{dir: dir, name: "usage-auth.json", login: "llm-proxy usage-login"}
 }
 
 // Path is where the token file lives.
