@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -24,10 +25,24 @@ const (
 
 func (c *Client) deviceRequest(ctx context.Context, path string, fields map[string]string) ([]byte, error) {
 	body, _ := json.Marshal(fields)
-	return request(ctx, http.MethodPost, c.issuer+"/api/accounts/deviceauth/"+path, "application/json", bytes.NewReader(body), "")
+	return c.request(ctx, http.MethodPost, c.issuer+"/api/accounts/deviceauth/"+path, "application/json", bytes.NewReader(body), "")
+}
+
+func checkWritable(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".usage-login-*")
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Close(), os.Remove(f.Name()))
 }
 
 func (c *Client) Login(ctx context.Context, dir string, out io.Writer) error {
+	if err := checkWritable(dir); err != nil {
+		return fmt.Errorf("checking the usage credential directory: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	body, err := c.deviceRequest(ctx, "usercode", map[string]string{"client_id": clientID})
@@ -117,7 +132,7 @@ func deviceError(body []byte) string {
 
 func (c *Client) token(ctx context.Context, form url.Values) (auth.Credential, error) {
 	form.Set("client_id", clientID)
-	body, err := request(ctx, http.MethodPost, c.issuer+"/oauth/token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), "")
+	body, err := c.request(ctx, http.MethodPost, c.issuer+"/oauth/token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), "")
 	if err != nil {
 		return auth.Credential{}, fmt.Errorf("requesting a Codex token: %w", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,18 +16,22 @@ import (
 	"github.com/yuanying/llm-proxy/internal/oauth"
 )
 
+const maxRetryDelay = 24 * time.Hour
+
 type Client struct {
+	userAgent    string
 	issuer       string
 	endpoint     string
 	wait         func(context.Context, time.Duration) error
 	refreshAfter time.Time
 }
 
-func NewClient() *Client {
+func NewClient(version string) *Client {
 	return &Client{
-		issuer:   oauth.DefaultIssuer,
-		endpoint: "https://chatgpt.com/backend-api/wham/usage",
-		wait:     wait,
+		userAgent: "llm-proxy/" + version,
+		issuer:    oauth.DefaultIssuer,
+		endpoint:  "https://chatgpt.com/backend-api/wham/usage",
+		wait:      wait,
 	}
 }
 
@@ -68,21 +71,22 @@ type refusal struct {
 func (e *refusal) Error() string { return fmt.Sprintf("upstream returned HTTP %d", e.status) }
 
 func retryDelay(value string) time.Duration {
-	if n, err := strconv.ParseUint(value, 10, 64); err == nil {
-		return time.Duration(min(n, uint64(math.MaxInt64/time.Second))) * time.Second
+	if n, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		return time.Duration(min(n, uint64(maxRetryDelay/time.Second))) * time.Second
 	}
 	if at, err := http.ParseTime(value); err == nil {
-		return max(0, time.Until(at))
+		return min(maxRetryDelay, max(0, time.Until(at)))
 	}
 	return 0
 }
 
-func request(ctx context.Context, method, target, contentType string, body io.Reader, token string) ([]byte, error) {
+func (c *Client) request(ctx context.Context, method, target, contentType string, body io.Reader, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, errors.New("invalid endpoint")
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

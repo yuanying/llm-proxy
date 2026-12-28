@@ -21,31 +21,34 @@ type window struct {
 
 type snapshot struct {
 	windows     []window
+	readAt      time.Time
 	lastSuccess time.Time
 	success     bool
 }
 
 type Exporter struct {
-	client   *Client
-	tokens   *auth.Source
-	interval time.Duration
-	log      *slog.Logger
-	now      func() time.Time
-	retried  bool
+	client          *Client
+	tokens          *auth.Source
+	interval        time.Duration
+	log             *slog.Logger
+	now             func() time.Time
+	refreshRejected bool
 
 	mu     sync.Mutex
 	latest snapshot
 }
 
 func (c *Client) NewExporter(dir string, interval time.Duration, logger *slog.Logger) *Exporter {
-	tokens := auth.NewSource(auth.SourceConfig{
+	e := &Exporter{client: c, interval: interval, log: logger, now: time.Now}
+	e.tokens = auth.NewSource(auth.SourceConfig{
+		Now:           func() time.Time { return e.now() },
 		Store:         auth.NewUsageFileStore(dir),
 		Provider:      provider,
 		Refresher:     c,
 		RefreshBefore: 10 * time.Minute,
 		Logger:        logger,
 	})
-	return &Exporter{client: c, tokens: tokens, interval: interval, log: logger, now: time.Now}
+	return e
 }
 
 func (e *Exporter) Run(ctx context.Context) {
@@ -60,42 +63,48 @@ func (e *Exporter) Run(ctx context.Context) {
 func (e *Exporter) Poll(ctx context.Context) time.Duration {
 	windows, err := e.fetch(ctx)
 	e.mu.Lock()
+	e.latest.success = err == nil
+	if err == nil || len(windows) != 0 {
+		e.latest.windows = windows
+		e.latest.readAt = e.now()
+		e.refreshRejected = false
+	}
 	if err == nil {
-		e.latest = snapshot{windows: windows, lastSuccess: e.now(), success: true}
-	} else {
-		e.latest.success = false
+		e.latest.lastSuccess = e.latest.readAt
 	}
 	e.mu.Unlock()
 	if err == nil {
-		e.retried = false
 		return e.interval
+	}
+	if errors.Is(err, auth.ErrNoCredential) {
+		err = errors.New("no usage credential; run `llm-proxy usage-login`")
 	}
 	e.log.Warn("reading ChatGPT usage failed", "error", err)
 	if status, ok := errors.AsType[*refusal](err); ok && status.status == http.StatusTooManyRequests {
-		return max(2*e.interval, time.Minute, status.retryAfter)
+		return min(maxRetryDelay, max(2*e.interval, status.retryAfter))
 	}
 	return e.interval
 }
 
 func (e *Exporter) fetch(ctx context.Context) ([]window, error) {
 	token, err := e.tokens.Token(ctx)
-	if errors.Is(err, auth.ErrNoCredential) {
-		return nil, errors.New("no usage credential; run `llm-proxy usage-login`")
-	}
 	if err != nil {
 		return nil, err
 	}
 	if token == "" {
 		return nil, errors.New("empty usage token")
 	}
-	body, err := request(ctx, http.MethodGet, e.client.endpoint, "", nil, token)
-	if status, ok := errors.AsType[*refusal](err); ok && status.status == http.StatusUnauthorized && !e.retried {
-		e.retried = true
+	body, err := e.client.request(ctx, http.MethodGet, e.client.endpoint, "", nil, token)
+	if unauthorized(err) && !e.refreshRejected {
 		token, err = e.tokens.TokenAfterRejection(ctx, token)
+		if errors.Is(err, auth.ErrExpired) {
+			return nil, errors.New("could not replace the rejected usage token")
+		}
 		if err != nil {
 			return nil, err
 		}
-		body, err = request(ctx, http.MethodGet, e.client.endpoint, "", nil, token)
+		body, err = e.client.request(ctx, http.MethodGet, e.client.endpoint, "", nil, token)
+		e.refreshRejected = unauthorized(err)
 	}
 	if err != nil {
 		return nil, err
@@ -103,50 +112,61 @@ func (e *Exporter) fetch(ctx context.Context) ([]window, error) {
 	return parseWindows(body)
 }
 
+func unauthorized(err error) bool {
+	status, ok := errors.AsType[*refusal](err)
+	return ok && status.status == http.StatusUnauthorized
+}
+
 func parseWindows(body []byte) ([]window, error) {
 	var response struct {
-		Limits struct {
+		Limits *struct {
 			Primary   json.RawMessage `json:"primary_window"`
 			Secondary json.RawMessage `json:"secondary_window"`
 		} `json:"rate_limit"`
 	}
-	if json.Unmarshal(body, &response) != nil {
+	if json.Unmarshal(body, &response) != nil || response.Limits == nil {
 		return nil, errors.New("invalid usage response")
 	}
 	var windows []window
+	var err error
 	for _, raw := range []json.RawMessage{response.Limits.Primary, response.Limits.Secondary} {
-		var w struct {
-			Seconds json.Number     `json:"limit_window_seconds"`
-			Percent json.Number     `json:"used_percent"`
-			Reset   json.RawMessage `json:"reset_at"`
-		}
-		if json.Unmarshal(raw, &w) != nil {
+		if raw == nil || string(raw) == "null" {
 			continue
 		}
-		seconds, err := w.Seconds.Int64()
-		if err != nil || seconds <= 0 {
+		w, ok := parseWindow(raw)
+		if !ok || (len(windows) > 0 && windows[0].label == w.label) {
+			err = errors.New("unreadable subscription window")
 			continue
 		}
-		percent, err := w.Percent.Float64()
-		if err != nil {
-			continue
-		}
-		label := windowLabel(seconds)
-		if len(windows) > 0 && windows[0].label == label {
-			continue
-		}
-		var reset json.Number
-		_ = json.Unmarshal(w.Reset, &reset)
-		at, err := reset.Int64()
-		if err != nil || at <= 0 || at >= 10_000_000_000 {
-			at = 0
-		}
-		windows = append(windows, window{label: label, ratio: min(100, max(0, percent)) / 100, reset: at})
+		windows = append(windows, w)
 	}
-	if len(windows) == 0 {
-		return nil, errors.New("no usable subscription windows")
+	return windows, err
+}
+
+func parseWindow(raw json.RawMessage) (window, bool) {
+	var w struct {
+		Seconds json.Number     `json:"limit_window_seconds"`
+		Percent json.Number     `json:"used_percent"`
+		Reset   json.RawMessage `json:"reset_at"`
 	}
-	return windows, nil
+	if json.Unmarshal(raw, &w) != nil {
+		return window{}, false
+	}
+	seconds, err := w.Seconds.Int64()
+	if err != nil || seconds <= 0 {
+		return window{}, false
+	}
+	percent, err := w.Percent.Float64()
+	if err != nil {
+		return window{}, false
+	}
+	var reset json.Number
+	_ = json.Unmarshal(w.Reset, &reset)
+	at, err := reset.Int64()
+	if err != nil || at <= 0 || at >= 10_000_000_000 {
+		at = 0
+	}
+	return window{label: windowLabel(seconds), ratio: min(100, max(0, percent)) / 100, reset: at}, true
 }
 
 func windowLabel(seconds int64) string {

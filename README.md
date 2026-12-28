@@ -88,6 +88,8 @@ The default routes include `GET /v1/models` because the xAI API exposes it. Subs
 
 Run `llm-proxy usage` in a separate Pod to monitor the subscription's usage windows. It polls a private ChatGPT endpoint. It does not accept inference requests or change what `serve` forwards. The proxy's login does not grant access to this endpoint.
 
+Do not share environment settings with `serve`. In particular, `LLM_PROXY_DATA_DIR` and `LLM_PROXY_LISTEN` also apply to the exporter.
+
 | Flag | Default | Applies to | Purpose |
 |---|---|---|---|
 | `--data-dir` | Required | `usage`, `usage-login` | Dedicated directory for `usage-auth.json`. Do not mount the proxy's data volume here |
@@ -108,9 +110,11 @@ All metrics are gauges in Prometheus text format. The `window` label comes from 
 | `llm_proxy_chatgpt_fetch_success` | None | 1 if the latest poll succeeded, otherwise 0 |
 | `llm_proxy_chatgpt_last_success_timestamp_seconds` | None | Unix time of the last successful poll, or 0 before the first success |
 
-Scrapes never contact ChatGPT. A successful poll replaces all windows. After a failed poll, each window disappears at its reset time or three polling intervals after the last success (15 minutes by default), whichever comes first. Missing data does not mean zero usage. `GET /healthz` stays healthy even before login or during an upstream outage. Monitor `llm_proxy_chatgpt_fetch_success` for collection errors.
+Scrapes never contact ChatGPT. A successful poll replaces all windows. Missing or null windows are not errors. If a window is present but unreadable, the exporter publishes the other readable windows, sets `fetch_success` to 0 and leaves the last success time unchanged.
 
-A 401 triggers one token refresh and retry. Further 401s do not trigger another refresh until a poll succeeds. On 429, the exporter waits at least twice the polling interval and honors longer `Retry-After` values.
+If a poll fails without any usable data, the exporter keeps the previous reading. Each window disappears at its reset time or three polling intervals after it was read (15 minutes by default), whichever comes first. Missing data does not mean zero usage. `GET /healthz` stays healthy even before login or during an upstream outage. Monitor `llm_proxy_chatgpt_fetch_success` for collection errors.
+
+A 401 triggers one token refresh and retry. If the refresh fails, the next poll can try again. If the new token also gets a 401, further 401s do not trigger another refresh until the exporter can read usage again. On 429, the exporter waits twice the polling interval or the `Retry-After` delay, whichever is longer, up to 24 hours.
 
 ## Running in Kubernetes
 

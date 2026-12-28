@@ -30,7 +30,7 @@ func runUsage(ctx context.Context, args []string, stdout io.Writer, logger *slog
 	if *dir == "" || fs.NArg() != 0 {
 		return errors.New("--data-dir is required and positional arguments are not accepted")
 	}
-	client := chatgpt.NewClient()
+	client := chatgpt.NewClient(version)
 	if args[0] == "usage-login" {
 		return client.Login(ctx, *dir, stdout)
 	}

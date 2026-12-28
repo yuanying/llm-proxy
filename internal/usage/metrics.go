@@ -28,7 +28,7 @@ func (e *Exporter) metrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	_, _ = fmt.Fprintf(w, "# TYPE llm_proxy_chatgpt_fetch_success gauge\nllm_proxy_chatgpt_fetch_success %d\n", success)
 	_, _ = fmt.Fprintf(w, "# TYPE llm_proxy_chatgpt_last_success_timestamp_seconds gauge\nllm_proxy_chatgpt_last_success_timestamp_seconds %d\n", last)
-	if now.Sub(s.lastSuccess) >= 3*e.interval {
+	if now.Sub(s.readAt) >= 3*e.interval {
 		return
 	}
 	_, _ = fmt.Fprintln(w, "# TYPE llm_proxy_chatgpt_usage_ratio gauge")

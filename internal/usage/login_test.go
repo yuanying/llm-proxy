@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,7 +56,7 @@ func TestUsageLoginWaitsForApprovalAndSavesOnlyTheUsageGrant(t *testing.T) {
 	if _, err := proxy.Save(auth.Credential{AccessToken: "inference"}); err != nil {
 		t.Fatal(err)
 	}
-	client := NewClient()
+	client := NewClient("test")
 	client.issuer = issuer.URL
 	client.wait = func(context.Context, time.Duration) error { return nil }
 	var out bytes.Buffer
@@ -71,6 +74,87 @@ func TestUsageLoginWaitsForApprovalAndSavesOnlyTheUsageGrant(t *testing.T) {
 	}
 }
 
+func TestDeniedUsageLoginLeavesTheExistingGrantUntouched(t *testing.T) {
+	dir := t.TempDir()
+	store := auth.NewUsageFileStore(dir)
+	version, err := store.Save(auth.Credential{AccessToken: "previous", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/accounts/deviceauth/usercode" {
+			_, _ = io.WriteString(w, `{"user_code":"ABCD","device_auth_id":"private-device","interval":5}`)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"access_denied"}`)
+	}))
+	defer issuer.Close()
+	client := NewClient("test")
+	client.issuer = issuer.URL
+	client.wait = func(context.Context, time.Duration) error { return nil }
+	if err := client.Login(t.Context(), dir, io.Discard); err == nil {
+		t.Fatal("denied login succeeded")
+	}
+	if changed, err := store.Changed(version); err != nil || changed {
+		t.Error("denied login replaced the previous credential")
+	}
+}
+
+func TestPendingAndSlowDownDelayTheNextDevicePoll(t *testing.T) {
+	var polls atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/accounts/deviceauth/usercode":
+			_, _ = io.WriteString(w, `{"user_code":"ABCD","device_auth_id":"private-device","interval":3}`)
+		case "/api/accounts/deviceauth/token":
+			switch polls.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"code":"deviceauth_authorization_pending"}}`)
+			case 2:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"slow_down"}`)
+			default:
+				_, _ = io.WriteString(w, `{"authorization_code":"approved","code_verifier":"verifier"}`)
+			}
+		case "/oauth/token":
+			_, _ = io.WriteString(w, `{"access_token":"access","refresh_token":"refresh","expires_in":3600}`)
+		}
+	}))
+	defer issuer.Close()
+	client := NewClient("test")
+	client.issuer = issuer.URL
+	var delays []time.Duration
+	client.wait = func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		return nil
+	}
+	if err := client.Login(t.Context(), t.TempDir(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(delays, []time.Duration{3 * time.Second, 3 * time.Second, 8 * time.Second}) {
+		t.Errorf("poll delays = %v", delays)
+	}
+}
+
+func TestUnwritableDestinationStopsLoginBeforeAskingForApproval(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("started device authorization before checking the destination")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer issuer.Close()
+	client := NewClient("test")
+	client.issuer = issuer.URL
+	if err := client.Login(t.Context(), dir, io.Discard); err == nil {
+		t.Error("an unwritable destination should stop login")
+	}
+}
+
 func TestUsageLoginNeverFollowsARedirectWithDeviceSecrets(t *testing.T) {
 	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -85,7 +169,7 @@ func TestUsageLoginNeverFollowsARedirectWithDeviceSecrets(t *testing.T) {
 		}
 	}))
 	defer issuer.Close()
-	client := NewClient()
+	client := NewClient("test")
 	client.issuer = issuer.URL
 	client.wait = func(context.Context, time.Duration) error { return nil }
 	if err := client.Login(t.Context(), t.TempDir(), io.Discard); err == nil || strings.Contains(err.Error(), "private-") {
