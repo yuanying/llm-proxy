@@ -14,21 +14,24 @@ import (
 )
 
 const (
-	tokenFile    = "auth.json"
 	deviceIDFile = "device-id"
 	lockFile     = "serve.lock"
 )
 
 // FileStore reads and writes the token file of one data directory.
 type FileStore struct {
-	dir string
+	dir, name string
 }
 
 // NewFileStore returns the store of the data directory dir.
-func NewFileStore(dir string) *FileStore { return &FileStore{dir: dir} }
+func NewFileStore(dir string) *FileStore { return &FileStore{dir: dir, name: "auth.json"} }
+
+func NewUsageFileStore(dir string) *FileStore {
+	return &FileStore{dir: dir, name: "usage-auth.json"}
+}
 
 // Path is where the token file lives.
-func (s *FileStore) Path() string { return filepath.Join(s.dir, tokenFile) }
+func (s *FileStore) Path() string { return filepath.Join(s.dir, s.name) }
 
 // Version identifies one written state of the token file. A file replaced
 // by rename is a different file, whatever its time stamp says.
@@ -71,7 +74,7 @@ func (s *FileStore) Save(c Credential) (Version, error) {
 	if err != nil {
 		return Version{}, err
 	}
-	if err := writeFileAtomic(s.dir, tokenFile, append(data, '\n')); err != nil {
+	if err := writeFileAtomic(s.dir, s.name, append(data, '\n')); err != nil {
 		return Version{}, err
 	}
 	info, err := os.Stat(s.Path())
